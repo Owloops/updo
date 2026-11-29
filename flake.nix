@@ -18,7 +18,7 @@
         {
           default = pkgs.buildGoModule rec {
             pname = "updo";
-            version = "0.5.1";
+            version = "0.6.0";
 
             src = ./.;
 
