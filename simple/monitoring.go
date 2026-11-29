@@ -25,6 +25,8 @@ const (
 	_signalChannelBuffer      = 1
 )
 
+var _invokeMultiRegion = aws.InvokeMultiRegion
+
 const (
 	requestFailedMsg   = "Request failed"
 	assertionFailedMsg = "Assertion failed"
@@ -128,7 +130,7 @@ func StartMultiTargetMonitoring(targets []config.Target, options MonitoringOptio
 		defer metrics.StopRemoteWrite()
 	}
 
-	resultsChan := make(chan TargetResult, len(targets)*_resultsChannelMultiplier)
+	resultsChan := make(chan TargetResult, len(allKeys)*_resultsChannelMultiplier)
 	var wg sync.WaitGroup
 
 	logMode := options.Log != ""
@@ -151,16 +153,16 @@ func StartMultiTargetMonitoring(targets []config.Target, options MonitoringOptio
 
 	sigChan := make(chan os.Signal, _signalChannelBuffer)
 	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigChan)
 
-	totalChecks := 0
 	for {
 		select {
 		case result, ok := <-resultsChan:
 			if !ok {
+				outputManager.PrintFinalStatisticsWithKeys(monitors, keyRegistry, logMode)
 				return stats.Summarize(monitors)
 			}
 
-			totalChecks++
 			if !logMode {
 				outputManager.PrintResult(result)
 			} else {
@@ -179,12 +181,6 @@ func StartMultiTargetMonitoring(targets []config.Target, options MonitoringOptio
 						metrics.RecordSSLExpiry(result.Target, sslExpiry)
 					}
 				}
-			}
-
-			if options.Count > 0 && totalChecks >= options.Count*len(targets) {
-				outputManager.PrintFinalStatisticsWithKeys(monitors, keyRegistry, logMode)
-				cancel()
-				return stats.Summarize(monitors)
 			}
 
 		case <-sigChan:
@@ -223,7 +219,7 @@ func monitorTargetSimple(ctx context.Context, target config.Target, targetIndex 
 		}
 
 		if len(regions) > 0 {
-			lambdaResults := aws.InvokeMultiRegion(target.URL, netConfig, regions, options.Profile)
+			lambdaResults := _invokeMultiRegion(target.URL, netConfig, regions, options.Profile)
 			for _, lambdaResult := range lambdaResults {
 				indexedName := fmt.Sprintf("%s#%d", target.Name, targetIndex)
 				targetKey := stats.NewRegionTargetKey(indexedName, lambdaResult.Region, targetIndex)
