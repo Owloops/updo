@@ -171,6 +171,16 @@ func (nv nodeValue) String() string {
 	return string(nv)
 }
 
+func levelTag(level LogLevel) string {
+	switch level {
+	case LogLevelError:
+		return "[ERR](fg:red)"
+	case LogLevelWarning:
+		return "[WRN](fg:yellow)"
+	}
+	return "[INF](fg:green)"
+}
+
 func wrapText(text string, maxWidth int) []string {
 	if len(text) <= maxWidth {
 		return []string{text}
@@ -248,7 +258,6 @@ func (m *Manager) updateLogsWidgetForTargets(targetKeys []stats.TargetKey) {
 			Nodes: []*widgets.TreeNode{},
 		}
 		m.detailsManager.LogsWidget.SetNodes([]*widgets.TreeNode{emptyNode})
-		m.detailsManager.LogsWidget.Title = _recentLogsTitle
 		return
 	}
 
@@ -261,18 +270,7 @@ func (m *Manager) updateLogsWidgetForTargets(targetKeys []stats.TargetKey) {
 	var treeNodes []*widgets.TreeNode
 	for _, log := range logs[startIdx:] {
 		timeStr := log.Timestamp.Format("15:04:05")
-		var levelPrefix string
-
-		switch log.Level {
-		case LogLevelError:
-			levelPrefix = "[ERR]"
-		case LogLevelWarning:
-			levelPrefix = "[WRN]"
-		case LogLevelInfo:
-			levelPrefix = "[INF]"
-		}
-
-		mainText := fmt.Sprintf("%s [%s] %s", levelPrefix, timeStr, log.Message)
+		mainText := fmt.Sprintf("%s %s %s", levelTag(log.Level), timeStr, log.Message)
 
 		var childNodes []*widgets.TreeNode
 		if log.Details != "" {
@@ -331,12 +329,6 @@ func (m *Manager) updateLogsWidgetForTargets(targetKeys []stats.TargetKey) {
 	if !foundSelected && prevSelectedRow >= 0 && prevSelectedRow < len(treeNodes) {
 		m.detailsManager.LogsWidget.SelectedRow = prevSelectedRow
 	}
-
-	title := fmt.Sprintf("Recent Logs (%d) - Press Enter to expand", len(logs))
-	if len(targetKeys) > 1 {
-		title = fmt.Sprintf("Recent Logs (%d from %d targets) - Press Enter to expand", len(logs), len(targetKeys))
-	}
-	m.detailsManager.LogsWidget.Title = title
 }
 
 func (m *Manager) NavigateLogs(direction int) {
@@ -377,14 +369,9 @@ func (m *Manager) IsLogsVisible() bool {
 
 func (m *Manager) ToggleLogsVisibility() {
 	m.showLogs = !m.showLogs
+	m.focusOnLogs = m.showLogs
 
 	if m.showLogs {
-		m.focusOnLogs = true
-		m.detailsManager.ActiveGrid = m.detailsManager.LogsGrid
-
-		m.detailsManager.LogsWidget.BorderStyle.Fg = ui.ColorGreen
-		m.detailsManager.LogsWidget.Title = "Recent Logs (FOCUSED) - ↑↓:nav Enter:expand l:hide"
-
 		keys := m.getKeysForCurrentSelection()
 		if len(keys) > 0 {
 			m.updateLogsWidgetForTargets(keys)
@@ -394,18 +381,6 @@ func (m *Manager) ToggleLogsVisibility() {
 				Nodes: []*widgets.TreeNode{},
 			}
 			m.detailsManager.LogsWidget.SetNodes([]*widgets.TreeNode{emptyNode})
-			m.detailsManager.LogsWidget.Title = _recentLogsTitle
-		}
-
-		if m.listWidget != nil {
-			m.listWidget.BorderStyle.Fg = ui.ColorCyan
-		}
-	} else {
-		m.focusOnLogs = false
-		m.detailsManager.ActiveGrid = m.detailsManager.NormalGrid
-
-		if m.listWidget != nil {
-			m.listWidget.BorderStyle.Fg = ui.ColorGreen
 		}
 	}
 

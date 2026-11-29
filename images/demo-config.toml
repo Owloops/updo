@@ -3,7 +3,7 @@
 # requires the Lambda functions to be deployed (updo aws deploy).
 
 [global]
-refresh_interval = 5
+refresh_interval = 2
 timeout = 15
 regions = ["us-east-1", "eu-west-1", "ap-southeast-1"]
 
@@ -15,7 +15,6 @@ assert_text = "GitHub"
 [[targets]]
 url = "https://jsonplaceholder.typicode.com/posts/1"
 name = "JSONPlaceholder"
-refresh_interval = 2
 headers = ["Accept: application/json"]
 assert_text = "userId"
 
