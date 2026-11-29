@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Owloops/updo/httputil"
@@ -79,12 +80,137 @@ type HttpTraceInfo struct {
 	ReusedConn       bool
 }
 
-// phase is zero when the event never fired, e.g. DNS for an IP literal.
-func phase(done, began time.Time) time.Duration {
-	if began.IsZero() || done.IsZero() || done.Before(began) {
-		return 0
+type requestTracer struct {
+	mu             sync.Mutex
+	start          time.Time
+	dnsStart       time.Time
+	connectStart   time.Time
+	tlsStart       time.Time
+	gotConn        time.Time
+	lastHopEnd     time.Time
+	resolvedIP     string
+	activeConnects int
+	isReused       bool
+	isHopOpen      bool
+	waitTotal      time.Duration
+	dnsTotal       time.Duration
+	tcpTotal       time.Duration
+	tlsTotal       time.Duration
+	ttfbTotal      time.Duration
+}
+
+func (rt *requestTracer) beginHopLocked(now time.Time) {
+	if rt.isHopOpen {
+		return
 	}
-	return done.Sub(began)
+	rt.isHopOpen = true
+	reference := rt.start
+	if !rt.lastHopEnd.IsZero() {
+		reference = rt.lastHopEnd
+	}
+	rt.waitTotal += now.Sub(reference)
+}
+
+// clientTrace accumulates phases across redirect hops and parallel dials.
+func (rt *requestTracer) clientTrace() *httptrace.ClientTrace {
+	return &httptrace.ClientTrace{
+		DNSStart: func(_ httptrace.DNSStartInfo) {
+			now := time.Now()
+			rt.mu.Lock()
+			rt.beginHopLocked(now)
+			rt.dnsStart = now
+			rt.mu.Unlock()
+		},
+		DNSDone: func(_ httptrace.DNSDoneInfo) {
+			now := time.Now()
+			rt.mu.Lock()
+			if !rt.dnsStart.IsZero() {
+				rt.dnsTotal += now.Sub(rt.dnsStart)
+				rt.dnsStart = time.Time{}
+			}
+			rt.mu.Unlock()
+		},
+		ConnectStart: func(_, _ string) {
+			now := time.Now()
+			rt.mu.Lock()
+			rt.beginHopLocked(now)
+			if rt.activeConnects == 0 {
+				rt.connectStart = now
+			}
+			rt.activeConnects++
+			rt.mu.Unlock()
+		},
+		ConnectDone: func(_, _ string, err error) {
+			now := time.Now()
+			rt.mu.Lock()
+			if rt.activeConnects > 0 {
+				rt.activeConnects--
+			}
+			if (err == nil || rt.activeConnects == 0) && !rt.connectStart.IsZero() {
+				rt.tcpTotal += now.Sub(rt.connectStart)
+				rt.connectStart = time.Time{}
+			}
+			rt.mu.Unlock()
+		},
+		TLSHandshakeStart: func() {
+			now := time.Now()
+			rt.mu.Lock()
+			rt.tlsStart = now
+			rt.mu.Unlock()
+		},
+		TLSHandshakeDone: func(_ tls.ConnectionState, _ error) {
+			now := time.Now()
+			rt.mu.Lock()
+			if !rt.tlsStart.IsZero() {
+				rt.tlsTotal += now.Sub(rt.tlsStart)
+				rt.tlsStart = time.Time{}
+			}
+			rt.mu.Unlock()
+		},
+		GotConn: func(info httptrace.GotConnInfo) {
+			now := time.Now()
+			rt.mu.Lock()
+			rt.beginHopLocked(now)
+			rt.gotConn = now
+			rt.isReused = info.Reused
+			if info.Conn != nil {
+				if addr, ok := info.Conn.RemoteAddr().(*net.TCPAddr); ok {
+					rt.resolvedIP = addr.IP.String()
+				}
+			}
+			rt.mu.Unlock()
+		},
+		GotFirstResponseByte: func() {
+			now := time.Now()
+			rt.mu.Lock()
+			if !rt.gotConn.IsZero() {
+				rt.ttfbTotal += now.Sub(rt.gotConn)
+				rt.gotConn = time.Time{}
+			}
+			rt.lastHopEnd = now
+			rt.isHopOpen = false
+			rt.mu.Unlock()
+		},
+	}
+}
+
+func (rt *requestTracer) snapshot(done time.Time) (string, *HttpTraceInfo) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+
+	var download time.Duration
+	if !rt.lastHopEnd.IsZero() && !done.Before(rt.lastHopEnd) {
+		download = done.Sub(rt.lastHopEnd)
+	}
+	return rt.resolvedIP, &HttpTraceInfo{
+		Wait:             rt.waitTotal,
+		DNSLookup:        rt.dnsTotal,
+		TCPConnection:    rt.tcpTotal,
+		TLSHandshake:     rt.tlsTotal,
+		TimeToFirstByte:  rt.ttfbTotal,
+		DownloadDuration: download,
+		ReusedConn:       rt.isReused,
+	}
 }
 
 type NetworkConfig struct {
@@ -313,27 +439,8 @@ func makeHTTPRequest(urlStr string, options HTTPRequestOptions, config NetworkCo
 		RequestHeaders: make(http.Header),
 	}
 
-	var (
-		start, dnsStart, dnsDone, connectStart, connectDone time.Time
-		tlsStart, tlsDone, gotConn, gotFirstByte            time.Time
-		isReused                                            bool
-	)
-	trace := &httptrace.ClientTrace{
-		DNSStart:          func(_ httptrace.DNSStartInfo) { dnsStart = time.Now() },
-		DNSDone:           func(_ httptrace.DNSDoneInfo) { dnsDone = time.Now() },
-		ConnectStart:      func(_, _ string) { connectStart = time.Now() },
-		ConnectDone:       func(_, _ string, _ error) { connectDone = time.Now() },
-		TLSHandshakeStart: func() { tlsStart = time.Now() },
-		TLSHandshakeDone:  func(_ tls.ConnectionState, _ error) { tlsDone = time.Now() },
-		GotConn: func(info httptrace.GotConnInfo) {
-			gotConn = time.Now()
-			isReused = info.Reused
-			if addr, ok := info.Conn.RemoteAddr().(*net.TCPAddr); ok {
-				result.ResolvedIP = addr.IP.String()
-			}
-		},
-		GotFirstResponseByte: func() { gotFirstByte = time.Now() },
-	}
+	tracer := &requestTracer{}
+	trace := tracer.clientTrace()
 
 	// Keep-alives off: the transport is discarded per request, so an idle
 	// connection would be leaked rather than reused.
@@ -384,9 +491,9 @@ func makeHTTPRequest(urlStr string, options HTTPRequestOptions, config NetworkCo
 
 	req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 
-	start = time.Now()
+	tracer.start = time.Now()
 	resp, err := client.Do(req)
-	result.ResponseTime = time.Since(start)
+	result.ResponseTime = time.Since(tracer.start)
 
 	if err != nil {
 		result.Error = err
@@ -408,6 +515,8 @@ func makeHTTPRequest(urlStr string, options HTTPRequestOptions, config NetworkCo
 		body = http.MaxBytesReader(nil, resp.Body, limit)
 	}
 	bodyBytes, err := io.ReadAll(body)
+	done := time.Now()
+	result.ResponseTime = done.Sub(tracer.start)
 	if err != nil {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
@@ -424,15 +533,7 @@ func makeHTTPRequest(urlStr string, options HTTPRequestOptions, config NetworkCo
 	result.ResponseHeaders = resp.Header
 	result.ResponseBody = string(bodyBytes)
 
-	result.TraceInfo = &HttpTraceInfo{
-		Wait:             phase(dnsStart, start),
-		DNSLookup:        phase(dnsDone, dnsStart),
-		TCPConnection:    phase(connectDone, connectStart),
-		TLSHandshake:     phase(tlsDone, tlsStart),
-		TimeToFirstByte:  phase(gotFirstByte, gotConn),
-		DownloadDuration: time.Since(gotFirstByte),
-		ReusedConn:       isReused,
-	}
+	result.ResolvedIP, result.TraceInfo = tracer.snapshot(done)
 
 	return result
 }

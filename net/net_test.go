@@ -1,10 +1,13 @@
 package net
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -667,5 +670,138 @@ func TestCheckWebsiteTimeout(t *testing.T) {
 	}
 	if elapsed > 2*time.Second {
 		t.Errorf("check took %v, timeout of 100ms was not honored", elapsed)
+	}
+}
+
+func TestCheckWebsiteTimingPhasesCoverResponseTime(t *testing.T) {
+	handler := http.NewServeMux()
+	handler.HandleFunc("/final", func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(40 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("payload"))
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		time.Sleep(30 * time.Millisecond)
+		_, _ = w.Write([]byte("more payload"))
+	})
+	server := httptest.NewServer(handler)
+	defer server.Close()
+
+	config := NetworkConfig{Timeout: 5 * time.Second, FollowRedirects: true}
+	result := CheckWebsite(server.URL+"/final", config)
+
+	assertPhasesTile(t, result)
+	if result.TraceInfo.TimeToFirstByte < 30*time.Millisecond {
+		t.Errorf("TTFB = %v, want the server think time", result.TraceInfo.TimeToFirstByte)
+	}
+	if result.TraceInfo.DownloadDuration < 25*time.Millisecond {
+		t.Errorf("download = %v, want the body writing time", result.TraceInfo.DownloadDuration)
+	}
+}
+
+func TestCheckWebsiteTimingPhasesCoverResponseTimeWithRedirects(t *testing.T) {
+	handler := http.NewServeMux()
+	handler.HandleFunc("/redirect", func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(40 * time.Millisecond)
+		http.Redirect(w, r, "/final", http.StatusFound)
+	})
+	handler.HandleFunc("/final", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("payload"))
+	})
+	server := httptest.NewServer(handler)
+	defer server.Close()
+
+	config := NetworkConfig{Timeout: 5 * time.Second, FollowRedirects: true}
+	result := CheckWebsite(server.URL+"/redirect", config)
+
+	if result.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want the redirect followed", result.StatusCode)
+	}
+	assertPhasesTile(t, result)
+	if result.TraceInfo.TimeToFirstByte < 35*time.Millisecond {
+		t.Errorf("TTFB = %v, want the think time of every response", result.TraceInfo.TimeToFirstByte)
+	}
+}
+
+func assertPhasesTile(t *testing.T, result WebsiteCheckResult) {
+	t.Helper()
+
+	trace := result.TraceInfo
+	if trace == nil {
+		t.Fatal("TraceInfo is nil")
+	}
+	if !result.IsUp {
+		t.Fatalf("check failed: %d", result.StatusCode)
+	}
+
+	phases := trace.Wait + trace.DNSLookup + trace.TCPConnection +
+		trace.TLSHandshake + trace.TimeToFirstByte + trace.DownloadDuration
+	overshoot := phases - result.ResponseTime
+	if overshoot > 15*time.Millisecond {
+		t.Errorf("phases sum to %v, %v over the %v response time", phases, overshoot, result.ResponseTime)
+	}
+	if shortfall := result.ResponseTime - phases; shortfall > 30*time.Millisecond {
+		t.Errorf("phases sum to %v, %v under the %v response time", phases, shortfall, result.ResponseTime)
+	}
+}
+
+func TestRequestTracerParallelConnects(t *testing.T) {
+	tracer := &requestTracer{start: time.Now()}
+	ct := tracer.clientTrace()
+
+	// Mirror Happy Eyeballs: two goroutines dial concurrently with no
+	// synchronization between their ConnectStart/ConnectDone callbacks.
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		ct.ConnectStart("tcp6", "[::1]:443")
+		time.Sleep(65 * time.Millisecond)
+		ct.ConnectDone("tcp6", "[::1]:443", context.Canceled)
+	}()
+	go func() {
+		defer wg.Done()
+		time.Sleep(10 * time.Millisecond)
+		ct.ConnectStart("tcp4", "127.0.0.1:443")
+		time.Sleep(50 * time.Millisecond)
+		ct.ConnectDone("tcp4", "127.0.0.1:443", nil)
+	}()
+	wg.Wait()
+
+	_, info := tracer.snapshot(time.Now())
+	// Wall time from first ConnectStart (t=0) to winning ConnectDone (t=60ms) is ~60ms.
+	if info.TCPConnection < 45*time.Millisecond || info.TCPConnection > 85*time.Millisecond {
+		t.Errorf("TCPConnection = %v, want ~60ms (wall time of parallel dials)", info.TCPConnection)
+	}
+}
+
+func TestRequestTracerZeroLastHopEnd(t *testing.T) {
+	tracer := &requestTracer{start: time.Now()}
+	_, info := tracer.snapshot(time.Now())
+	if info.DownloadDuration != 0 {
+		t.Errorf("DownloadDuration = %v, want 0 when GotFirstResponseByte never fired", info.DownloadDuration)
+	}
+}
+
+func TestRequestTracerReusedConnRedirect(t *testing.T) {
+	tracer := &requestTracer{start: time.Now()}
+	ct := tracer.clientTrace()
+
+	// Hop 1: normal connect + response.
+	ct.ConnectStart("tcp", "127.0.0.1:443")
+	ct.ConnectDone("tcp", "127.0.0.1:443", nil)
+	ct.GotConn(httptrace.GotConnInfo{})
+	ct.GotFirstResponseByte()
+
+	// Inter-hop redirect gap of 40ms, then Hop 2 reuses a connection (no DNS/Connect).
+	time.Sleep(40 * time.Millisecond)
+	ct.GotConn(httptrace.GotConnInfo{Reused: true})
+	ct.GotFirstResponseByte()
+
+	_, info := tracer.snapshot(time.Now())
+	if info.Wait < 30*time.Millisecond {
+		t.Errorf("Wait = %v, want >= 30ms to include inter-hop gap before reused conn", info.Wait)
 	}
 }
