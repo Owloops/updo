@@ -114,6 +114,25 @@ func TestDrawDash(t *testing.T) {
 	}
 }
 
+func TestTargetListIsFlatForLocalTargets(t *testing.T) {
+	m := newTestManager(t, "one", "two")
+	m.updateTargetList()
+
+	if got := len(m.listWidget.Rows); got != 2 {
+		t.Fatalf("rows = %d (%q), want one row per local target", got, m.listWidget.Rows)
+	}
+	for i, name := range []string{"one", "two"} {
+		if row := m.listWidget.Rows[i]; !strings.HasSuffix(row, " "+name) || m.listWidget.IsHeaderAtIndex(i) {
+			t.Errorf("row %d = %q, want a selectable %q target row", i, row, name)
+		}
+	}
+
+	m.listWidget.SelectedRow = 1
+	if key := m.getCurrentTargetKey(); key == nil || key.GetCleanName() != "two" {
+		t.Errorf("selected key = %v, want two", key)
+	}
+}
+
 func TestTargetListGroupsRegions(t *testing.T) {
 	targets := []config.Target{
 		{Name: "one", URL: "https://one.test"},
@@ -129,14 +148,14 @@ func TestTargetListGroupsRegions(t *testing.T) {
 	m.updateTargetList()
 
 	rows := m.listWidget.Rows
-	if len(rows) < 5 || !m.listWidget.IsHeaderAtIndex(0) || !m.listWidget.IsHeaderAtIndex(2) {
-		t.Fatalf("rows = %q, want a group per target", rows)
+	if len(rows) < 4 || !m.listWidget.IsHeaderAtIndex(1) || m.listWidget.IsHeaderAtIndex(0) {
+		t.Fatalf("rows = %q, want a flat row then a region group", rows)
 	}
-	if !containsAll(strings.Join(rows, "|"), "us-east-1", "eu-west-1") {
-		t.Errorf("region rows = %q", rows)
+	if !containsAll(strings.Join(rows[2:], "|"), "us-east-1", "eu-west-1") {
+		t.Errorf("region rows = %q", rows[2:])
 	}
 
-	m.listWidget.SelectedRow = 2
+	m.listWidget.SelectedRow = 1
 	if view := m.currentView(); view.key.GetCleanName() != "two" || view.key.Region != "us-east-1" {
 		t.Errorf("group header shows %v, want the first region of two", view.key)
 	}
