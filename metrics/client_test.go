@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	prompb "buf.build/gen/go/prometheus/prometheus/protocolbuffers/go"
@@ -45,6 +46,14 @@ func TestWriteClient(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestWriteClientShutdown(t *testing.T) {
+	synctest.Test(t, func(*testing.T) {
+		client := NewWriteClient(NewConfig())
+		client.Start()
+		client.Stop()
+	})
 }
 
 func TestSSLExpiry(t *testing.T) {

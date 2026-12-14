@@ -77,8 +77,6 @@ func (c *WriteClient) AddSSLExpiry(target config.Target, daysUntilExpiry int) {
 }
 
 func (c *WriteClient) pushLoop() {
-	defer c.wg.Done()
-
 	ticker := time.NewTicker(c.config.PushInterval)
 	defer ticker.Stop()
 
