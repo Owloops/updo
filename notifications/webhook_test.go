@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -215,6 +216,50 @@ func TestHandleWebhookAlert(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestHandleWebhookAlertRetriesAfterFailure(t *testing.T) {
+	statusCode := http.StatusServiceUnavailable
+	var events []string
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload WebhookPayload
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("Failed to decode webhook payload: %v", err)
+		}
+		events = append(events, payload.Event)
+		w.WriteHeader(statusCode)
+	}))
+	defer server.Close()
+
+	alertSent := false
+	check := func(isUp bool) error {
+		return HandleWebhookAlert(server.URL, nil, isUp, &alertSent, "Test Site", "https://example.com", time.Second, 200, "")
+	}
+
+	for _, isUp := range []bool{false, true} {
+		events = nil
+
+		statusCode = http.StatusServiceUnavailable
+		if err := check(isUp); err == nil {
+			t.Fatalf("isUp=%v: expected an error from the failed webhook", isUp)
+		}
+
+		statusCode = http.StatusOK
+		for range 2 {
+			if err := check(isUp); err != nil {
+				t.Fatalf("isUp=%v: unexpected error: %v", isUp, err)
+			}
+		}
+
+		event := _eventTargetDown
+		if isUp {
+			event = _eventTargetUp
+		}
+		if !slices.Equal(events, []string{event, event}) {
+			t.Errorf("isUp=%v: expected one failed and one successful %s webhook, got %v", isUp, event, events)
+		}
 	}
 }
 

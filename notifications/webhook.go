@@ -68,21 +68,18 @@ func HandleWebhookAlert(webhookURL string, headers []string, isUp bool, alertSen
 		displayName = targetURL
 	}
 
-	var event string
-	shouldSend := false
-
-	if !isUp && !*alertSent {
-		event = _eventTargetDown
-		shouldSend = true
-		*alertSent = true
-	} else if isUp && *alertSent {
-		event = _eventTargetUp
-		shouldSend = true
-		*alertSent = false
+	if isUp != *alertSent {
+		return nil
 	}
 
-	if !shouldSend || webhookURL == "" {
+	if webhookURL == "" {
+		*alertSent = !isUp
 		return nil
+	}
+
+	event := _eventTargetDown
+	if isUp {
+		event = _eventTargetUp
 	}
 
 	payload := WebhookPayload{
@@ -100,5 +97,8 @@ func HandleWebhookAlert(webhookURL string, headers []string, isUp bool, alertSen
 	if err := SendWebhook(webhookURL, headerMap, payload); err != nil {
 		return fmt.Errorf("failed to send webhook for %s: %w", displayName, err)
 	}
+
+	// Only now, so that a failed webhook is sent again on the next check.
+	*alertSent = !isUp
 	return nil
 }
