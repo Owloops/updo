@@ -173,7 +173,7 @@ func StartMultiTargetMonitoring(targets []config.Target, options MonitoringOptio
 				}
 			}
 
-			if options.PrometheusURL != "" {
+			if prometheusURL != "" {
 				metrics.RecordCheck(result.Target, result.Result, result.Region)
 
 				if strings.HasPrefix(result.Target.URL, "https://") {

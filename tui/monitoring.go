@@ -234,7 +234,7 @@ func StartMonitoring(targets []config.Target, options Options) (stats.Summary, e
 			}
 			manager.UpdateTarget(data)
 
-			if options.PrometheusURL != "" {
+			if prometheusURL != "" {
 				region := ""
 				if !data.TargetKey.IsLocal {
 					region = data.TargetKey.Region
