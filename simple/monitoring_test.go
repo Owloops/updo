@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -125,5 +128,55 @@ func TestStartMultiTargetMonitoringCountWithLambdaError(t *testing.T) {
 
 	if !strings.Contains(out, `"type":"metrics"`) {
 		t.Error("missing final metrics summary when all region invocations fail")
+	}
+}
+
+func TestStartMultiTargetMonitoringPrometheusURL(t *testing.T) {
+	tests := []struct {
+		name    string
+		useFlag bool
+		useEnv  bool
+	}{
+		{name: "from flag", useFlag: true},
+		{name: "from environment", useEnv: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var pushes atomic.Int32
+			prometheus := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				pushes.Add(1)
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer prometheus.Close()
+
+			site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer site.Close()
+
+			options := MonitoringOptions{Count: 1}
+			if tc.useFlag {
+				options.PrometheusURL = prometheus.URL
+			}
+			envURL := ""
+			if tc.useEnv {
+				envURL = prometheus.URL
+			}
+			t.Setenv("UPDO_PROMETHEUS_RW_SERVER_URL", envURL)
+
+			captureStdout(t, func() {
+				StartMultiTargetMonitoring([]config.Target{{
+					URL:             site.URL,
+					Name:            "Site",
+					RefreshInterval: 1,
+					Timeout:         5,
+				}}, options)
+			})
+
+			if pushes.Load() == 0 {
+				t.Error("Expected metrics to be pushed to Prometheus, got no request")
+			}
+		})
 	}
 }
