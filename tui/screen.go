@@ -292,6 +292,7 @@ func (m *Manager) prepareDash() {
 	timing.Frame = frame(_timingHeading, timingAside, false)
 	timing.LabelStyle, timing.ValueStyle = p.muted, p.text
 	timing.EmptyMessage = _noTimingData
+	timing.Colors = p.stageColors
 	timing.SetTimings(stageTimings(view.result))
 
 	logs := m.detailsManager.LogsWidget

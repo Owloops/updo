@@ -5,22 +5,18 @@ import (
 	"strconv"
 
 	ui "github.com/Owloops/termui/v3"
+	"github.com/Owloops/updo/cli"
+	uw "github.com/Owloops/updo/widgets"
 	"github.com/gdamore/tcell/v2"
 )
 
 const (
 	_gradientSteps = 48
 	_rgbColorBits  = 64
-
-	_colorMuted       ui.Color = 245
-	_colorFaint       ui.Color = 240
-	_colorSelectionBg ui.Color = 237
-	_colorSelectionFg ui.Color = 255
-	_colorBrandOrange ui.Color = 208
 )
 
 var _orangeGradient = []gradientStop{
-	{at: 0, red: 0xff, green: 0x87, blue: 0x00},
+	{at: 0, red: 0xff, green: 0x6c, blue: 0x19},
 	{at: 1, red: 0xff, green: 0xd0, blue: 0x55},
 }
 
@@ -30,33 +26,45 @@ type gradientStop struct {
 }
 
 type palette struct {
-	text      ui.Style
-	strong    ui.Style
-	muted     ui.Style
-	faint     ui.Style
-	accent    ui.Style
-	accentBar ui.Style
-	chart     []ui.Style
-	selected  ui.Style
-	good      ui.Style
-	warn      ui.Style
-	bad       ui.Style
+	text        ui.Style
+	strong      ui.Style
+	muted       ui.Style
+	faint       ui.Style
+	accent      ui.Style
+	accentBar   ui.Style
+	chart       []ui.Style
+	selected    ui.Style
+	good        ui.Style
+	warn        ui.Style
+	bad         ui.Style
+	info        ui.Style
+	stageColors map[string]ui.Color
 }
 
 func newPalette() palette {
+	accent := brandColor()
 	return palette{
-		text:      ui.NewStyle(ui.ColorClear),
-		strong:    ui.NewStyle(ui.ColorClear, ui.ColorClear, ui.ModifierBold),
-		muted:     ui.NewStyle(_colorMuted),
-		faint:     ui.NewStyle(_colorFaint),
-		accent:    ui.NewStyle(_colorBrandOrange, ui.ColorClear, ui.ModifierBold),
-		accentBar: ui.NewStyle(ui.ColorBlack, _colorBrandOrange),
-		chart:     chartGradient(),
-		selected:  ui.NewStyle(_colorSelectionFg, _colorSelectionBg, ui.ModifierBold),
-		good:      ui.NewStyle(ui.ColorGreen, ui.ColorClear, ui.ModifierBold),
-		warn:      ui.NewStyle(ui.ColorYellow, ui.ColorClear, ui.ModifierBold),
-		bad:       ui.NewStyle(ui.ColorRed, ui.ColorClear, ui.ModifierBold),
+		text:        ui.NewStyle(ui.ColorClear),
+		strong:      ui.NewStyle(ui.ColorClear, ui.ColorClear, ui.ModifierBold),
+		muted:       ui.NewStyle(uw.RoleMuted.Color()),
+		faint:       ui.NewStyle(uw.RoleFaint.Color()),
+		accent:      ui.NewStyle(accent, ui.ColorClear, ui.ModifierBold),
+		accentBar:   ui.NewStyle(ui.ColorBlack, accent),
+		chart:       chartGradient(),
+		selected:    ui.NewStyle(uw.RoleSelection.Color(), uw.RoleSelectionBackground.Color(), ui.ModifierBold),
+		good:        ui.NewStyle(uw.RoleSuccess.Color(), ui.ColorClear, ui.ModifierBold),
+		warn:        ui.NewStyle(uw.RoleWarning.Color(), ui.ColorClear, ui.ModifierBold),
+		bad:         ui.NewStyle(uw.RoleError.Color(), ui.ColorClear, ui.ModifierBold),
+		info:        ui.NewStyle(uw.RoleInfo.Color(), ui.ColorClear, ui.ModifierBold),
+		stageColors: uw.DefaultStageColors(),
 	}
+}
+
+func brandColor() ui.Color {
+	if cli.TrueColorSupported() {
+		return rgbColor(0xff, 0x6c, 0x19)
+	}
+	return uw.RoleAccent.Color()
 }
 
 // Bold black renders as bright black in many terminals, which washes out on a coloured pill.
@@ -65,8 +73,8 @@ func pill(style ui.Style) ui.Style {
 }
 
 func chartGradient() []ui.Style {
-	if strconv.IntSize < _rgbColorBits {
-		return []ui.Style{ui.NewStyle(_colorBrandOrange)}
+	if strconv.IntSize < _rgbColorBits || !cli.TrueColorSupported() {
+		return []ui.Style{ui.NewStyle(uw.RoleAccent.Color())}
 	}
 
 	gradient := make([]ui.Style, 0, _gradientSteps)

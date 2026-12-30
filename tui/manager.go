@@ -210,14 +210,14 @@ func (m *Manager) updateTargetList() {
 }
 
 func (m *Manager) targetRow(key stats.TargetKey, label string) string {
-	iconColor := "yellow"
+	style := m.pal.warn
 	if data, exists := m.targetData[key.String()]; exists {
-		iconColor = "red"
+		style = m.pal.bad
 		if data.Result.IsUp {
-			iconColor = "green"
+			style = m.pal.good
 		}
 	}
-	return fmt.Sprintf("[%s](fg:%s) %s", _targetIcon, iconColor, label)
+	return fmt.Sprintf("%s %s", uw.MarkupStyle(style, _targetIcon), label)
 }
 
 func (m *Manager) targetRowMetadata(key stats.TargetKey, groupID, label string) uw.RowMetadata {

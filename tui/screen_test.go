@@ -34,6 +34,7 @@ func newTestManager(t *testing.T, names ...string) *Manager {
 }
 
 func TestChartGradient(t *testing.T) {
+	t.Setenv("COLORTERM", "truecolor")
 	gradient := chartGradient()
 	if len(gradient) != _gradientSteps {
 		t.Fatalf("orange gradient has %d steps, want %d", len(gradient), _gradientSteps)
@@ -44,7 +45,7 @@ func TestChartGradient(t *testing.T) {
 		got  ui.Color
 		want ui.Color
 	}{
-		{"starts at the brand orange", gradient[0].Fg, rgbColor(0xff, 0x87, 0x00)},
+		{"starts at the brand orange", gradient[0].Fg, rgbColor(0xff, 0x6c, 0x19)},
 		{"ends at the last stop", gradient[_gradientSteps-1].Fg, rgbColor(0xff, 0xd0, 0x55)},
 	}
 	for _, tt := range tests {
@@ -54,6 +55,32 @@ func TestChartGradient(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestChartGradientFallback(t *testing.T) {
+	t.Setenv("COLORTERM", "")
+	gradient := chartGradient()
+	if len(gradient) != 1 {
+		t.Fatalf("fallback gradient has %d steps, want 1", len(gradient))
+	}
+	if got, want := gradient[0].Fg, ui.Color(208); got != want {
+		t.Fatalf("fallback color = %v, want %v", got, want)
+	}
+}
+
+func TestBrandColor(t *testing.T) {
+	t.Run("truecolor", func(t *testing.T) {
+		t.Setenv("COLORTERM", "24bit")
+		if got, want := brandColor(), rgbColor(0xff, 0x6c, 0x19); got != want {
+			t.Fatalf("brand color = %v, want %v", got, want)
+		}
+	})
+	t.Run("fallback", func(t *testing.T) {
+		t.Setenv("COLORTERM", "")
+		if got, want := brandColor(), ui.Color(208); got != want {
+			t.Fatalf("brand color = %v, want %v", got, want)
+		}
+	})
 }
 
 func TestLayoutDashStaysInsideAndDoesNotOverlap(t *testing.T) {
