@@ -134,6 +134,10 @@ updo monitor --config <config-file>
 updo completion bash > updo_completion.bash
 ```
 
+Running `updo` without flags shows branded help and exits `0`. The canonical monitoring command is `updo monitor`; existing root flags such as `updo --url https://example.com` remain supported as compatibility aliases. Monitoring flags belong to `updo monitor`, while AWS commands accept only their own flags and the global `--no-color` flag.
+
+Human-readable results go to stdout, while diagnostics and hints go to stderr. Command errors are printed once on stderr. Use `--no-color` or `NO_COLOR` to disable ANSI color, or `FORCE_COLOR=1` to force color for redirected output. Explicit `--no-color` and `NO_COLOR` take precedence over `FORCE_COLOR`; `TERM=dumb` also disables color when force is not set. JSON check and metrics output stays free of ANSI styling and human hints.
+
 ### Options
 
 **Basic:**
@@ -155,12 +159,13 @@ updo completion bash > updo_completion.bash
 
 **Multi-region:**
 
-- `--regions`: AWS regions (comma-separated or 'all')
+- `--regions`: AWS regions (comma-separated)
 - `--profile`: AWS profile for remote executors
 
 **Output & Alerts:**
 
 - `--log`: JSON structured logging
+- `--no-color`: Disable colored output
 - `--webhook-url, --webhook-header`: Webhook notifications
 - `--only, --skip`: Target filtering
 
@@ -190,7 +195,7 @@ updo monitor --config example-config.toml --only Google,GitHub
 
 # Multi-region monitoring
 updo monitor --regions us-east-1,eu-west-1 https://example.com
-updo monitor --regions all --profile production https://example.com
+updo monitor --regions us-east-1,eu-west-1 --profile production https://example.com
 
 # Webhook notifications
 updo monitor --webhook-url "https://hooks.slack.com/services/YOUR/WEBHOOK" https://example.com
@@ -401,7 +406,9 @@ The `--log` flag outputs JSON-formatted logs for programmatic consumption:
 
 - **Check logs** (stdout): HTTP requests, responses, and timing information
 - **Metrics logs** (stdout): Uptime, response time stats, success rate
-- **Error logs** (stderr): Failures, warnings, and assertion results
+- **Error logs** (stderr): Failures, warnings, assertion results, and runtime diagnostics such as Prometheus delivery or notification failures
+
+Successful runs can leave stderr empty. Runtime diagnostics are JSON records. Command usage errors remain human-readable diagnostics on stderr, not check or metrics records.
 
 Usage examples:
 
@@ -436,9 +443,9 @@ In the TUI:
 
 Useful for cron jobs, scripts and CI:
 
-- `0`: every checked target was up
-- `1`: at least one target was down or failed its assertion
-- `2`: usage or configuration error
+- `0`: help was shown, every checked target was up, or the run was interrupted
+- `1`: at least one target was down, failed its assertion, or a runtime operation failed
+- `2`: usage, configuration, command, flag, or URL error
 
 Runs stopped with `Ctrl+C` or `q` exit with `0`, since the run did not finish on its own.
 
