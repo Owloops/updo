@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Owloops/updo/cli"
 	"github.com/Owloops/updo/config"
 	"github.com/Owloops/updo/net"
 	"github.com/Owloops/updo/stats"
@@ -32,11 +33,11 @@ func NewOutputManager(targets []config.Target, ipVersion net.IPVersion) *OutputM
 
 func (m *OutputManager) PrintHeader() {
 	if m.isSingle {
-		fmt.Printf("UPDO %s:\n", m.targets[0].URL)
+		utils.Log.PrintRole(cli.RoleAccent, fmt.Sprintf("updo %s", m.targets[0].URL))
 	} else {
-		fmt.Println("UPDO monitoring:")
+		utils.Log.PrintRole(cli.RoleAccent, "updo monitoring:")
 		for _, target := range m.targets {
-			fmt.Printf("%s: %s\n", target.Name, target.URL)
+			utils.Log.Printf("%s: %s\n", target.Name, target.URL)
 		}
 	}
 
@@ -68,8 +69,11 @@ func (m *OutputManager) getSSLExpiry(url string) int {
 
 func (m *OutputManager) PrintResult(result TargetResult) {
 	statusInfo := fmt.Sprintf("status=%d", result.Result.StatusCode)
+	statusText := "up"
+	statusRole := cli.RoleSuccess
 	if !result.Result.IsUp {
-		statusInfo = fmt.Sprintf("status=%d (DOWN)", result.Result.StatusCode)
+		statusText = "down"
+		statusRole = cli.RoleError
 	}
 
 	if result.Result.AssertText != "" && !result.Result.AssertionPassed {
@@ -86,8 +90,10 @@ func (m *OutputManager) PrintResult(result TargetResult) {
 		regionInfo = fmt.Sprintf(" [%s]", result.Region)
 	}
 
+	styledStatus := utils.Log.Sprint(statusRole, statusText)
 	if m.isSingle {
-		fmt.Printf("Response%s%s: seq=%d time=%dms %s uptime=%.1f%%\n",
+		utils.Log.Printf("%s%s%s seq=%d time=%dms %s uptime=%.1f%%\n",
+			styledStatus,
 			ipInfo,
 			regionInfo,
 			result.Sequence,
@@ -95,8 +101,9 @@ func (m *OutputManager) PrintResult(result TargetResult) {
 			statusInfo,
 			result.Stats.UptimePercent)
 	} else {
-		fmt.Printf("%s response%s%s: seq=%d time=%dms %s uptime=%.1f%%\n",
+		utils.Log.Printf("%s %s%s%s seq=%d time=%dms %s uptime=%.1f%%\n",
 			result.Target.Name,
+			styledStatus,
 			ipInfo,
 			regionInfo,
 			result.Sequence,
@@ -175,19 +182,19 @@ func (m *OutputManager) PrintStatisticsWithKeys(monitors map[string]*stats.Monit
 		}
 
 		if hasStats {
-			fmt.Printf("\n--- %s statistics ---\n", target.URL)
+			utils.Log.Printf("\n--- %s statistics ---\n", target.URL)
 
 			successPercent := 0.0
 			if aggregatedStats.ChecksCount > 0 {
 				successPercent = float64(aggregatedStats.SuccessCount) / float64(aggregatedStats.ChecksCount) * 100
 			}
 
-			fmt.Printf("%d checks, %d successful (%.1f%%)\n",
+			utils.Log.Printf("%d checks, %d successful (%.1f%%)\n",
 				aggregatedStats.ChecksCount,
 				aggregatedStats.SuccessCount,
 				successPercent)
 
-			fmt.Printf("uptime: %.1f%%\n", aggregatedStats.UptimePercent)
+			utils.Log.Printf("uptime: %.1f%%\n", aggregatedStats.UptimePercent)
 
 			if aggregatedStats.ChecksCount > 0 {
 				var builder strings.Builder
@@ -202,26 +209,26 @@ func (m *OutputManager) PrintStatisticsWithKeys(monitors map[string]*stats.Monit
 					fmt.Fprintf(&builder, ", 95th percentile: %d ms", aggregatedStats.P95.Milliseconds())
 				}
 
-				fmt.Println(builder.String())
+				utils.Log.Println(builder.String())
 			}
 
 			if sslDays := m.getSSLExpiry(target.URL); sslDays > 0 {
-				fmt.Printf("SSL certificate expires in %d days\n", sslDays)
+				utils.Log.Printf("SSL certificate expires in %d days\n", sslDays)
 			}
 		}
 	} else {
-		fmt.Println("\n--- statistics ---")
+		utils.Log.Println("\n--- statistics ---")
 		allKeys := keyRegistry.GetAllKeys()
 		for _, key := range allKeys {
 			if key.TargetIndex >= 0 && key.TargetIndex < len(m.targets) {
 				target := m.targets[key.TargetIndex]
 
-				fmt.Printf("\n%s (%s):\n", target.Name, target.URL)
+				utils.Log.Printf("\n%s (%s):\n", target.Name, target.URL)
 
 				if monitor, exists := monitors[key.String()]; exists {
 					stats := monitor.GetStats()
 					if !key.IsLocal {
-						fmt.Printf("  Region [%s]:\n", key.Region)
+						utils.Log.Printf("  Region [%s]:\n", key.Region)
 						m.printTargetStatsIndented(stats, target.URL)
 					} else {
 						m.printTargetStats(stats, target.URL)
@@ -238,23 +245,23 @@ func (m *OutputManager) printTargetStats(stats stats.Stats, url string) {
 		successPercent = float64(stats.SuccessCount) / float64(stats.ChecksCount) * 100
 	}
 
-	fmt.Printf("  %d checks, %d successful (%.1f%%), uptime: %.1f%%\n",
+	utils.Log.Printf("  %d checks, %d successful (%.1f%%), uptime: %.1f%%\n",
 		stats.ChecksCount, stats.SuccessCount, successPercent, stats.UptimePercent)
 
 	if stats.ChecksCount > 0 {
-		fmt.Printf("  response time min/avg/max = %d/%d/%d ms",
+		utils.Log.Printf("  response time min/avg/max = %d/%d/%d ms",
 			stats.MinResponseTime.Milliseconds(),
 			stats.AvgResponseTime.Milliseconds(),
 			stats.MaxResponseTime.Milliseconds())
 
 		if stats.ChecksCount >= 2 && stats.P95 > 0 {
-			fmt.Printf(", 95p: %d ms", stats.P95.Milliseconds())
+			utils.Log.Printf(", 95p: %d ms", stats.P95.Milliseconds())
 		}
-		fmt.Println()
+		utils.Log.Println()
 	}
 
 	if sslDays := m.getSSLExpiry(url); sslDays > 0 {
-		fmt.Printf("  SSL certificate expires in %d days\n", sslDays)
+		utils.Log.Printf("  SSL certificate expires in %d days\n", sslDays)
 	}
 }
 
@@ -264,23 +271,23 @@ func (m *OutputManager) printTargetStatsIndented(stats stats.Stats, url string) 
 		successPercent = float64(stats.SuccessCount) / float64(stats.ChecksCount) * 100
 	}
 
-	fmt.Printf("    %d checks, %d successful (%.1f%%), uptime: %.1f%%\n",
+	utils.Log.Printf("    %d checks, %d successful (%.1f%%), uptime: %.1f%%\n",
 		stats.ChecksCount, stats.SuccessCount, successPercent, stats.UptimePercent)
 
 	if stats.ChecksCount > 0 {
-		fmt.Printf("    response time min/avg/max = %d/%d/%d ms",
+		utils.Log.Printf("    response time min/avg/max = %d/%d/%d ms",
 			stats.MinResponseTime.Milliseconds(),
 			stats.AvgResponseTime.Milliseconds(),
 			stats.MaxResponseTime.Milliseconds())
 
 		if stats.ChecksCount >= 2 && stats.P95 > 0 {
-			fmt.Printf(", 95p: %d ms", stats.P95.Milliseconds())
+			utils.Log.Printf(", 95p: %d ms", stats.P95.Milliseconds())
 		}
-		fmt.Println()
+		utils.Log.Println()
 	}
 
 	if sslDays := m.getSSLExpiry(url); sslDays > 0 {
-		fmt.Printf("    SSL certificate expires in %d days\n", sslDays)
+		utils.Log.Printf("    SSL certificate expires in %d days\n", sslDays)
 	}
 }
 
@@ -290,19 +297,19 @@ func (m *OutputManager) PrintStatistics(monitors map[string]*stats.Monitor) {
 		monitor := monitors[target.Name]
 		stats := monitor.GetStats()
 
-		fmt.Printf("\n--- %s statistics ---\n", target.URL)
+		utils.Log.Printf("\n--- %s statistics ---\n", target.URL)
 
 		successPercent := 0.0
 		if stats.ChecksCount > 0 {
 			successPercent = float64(stats.SuccessCount) / float64(stats.ChecksCount) * 100
 		}
 
-		fmt.Printf("%d checks, %d successful (%.1f%%)\n",
+		utils.Log.Printf("%d checks, %d successful (%.1f%%)\n",
 			stats.ChecksCount,
 			stats.SuccessCount,
 			successPercent)
 
-		fmt.Printf("uptime: %.1f%%\n", stats.UptimePercent)
+		utils.Log.Printf("uptime: %.1f%%\n", stats.UptimePercent)
 
 		if stats.ChecksCount > 0 {
 			var builder strings.Builder
@@ -317,42 +324,42 @@ func (m *OutputManager) PrintStatistics(monitors map[string]*stats.Monitor) {
 				fmt.Fprintf(&builder, ", 95th percentile: %d ms", stats.P95.Milliseconds())
 			}
 
-			fmt.Println(builder.String())
+			utils.Log.Println(builder.String())
 		}
 
 		if sslDays := m.getSSLExpiry(target.URL); sslDays > 0 {
-			fmt.Printf("SSL certificate expires in %d days\n", sslDays)
+			utils.Log.Printf("SSL certificate expires in %d days\n", sslDays)
 		}
 	} else {
-		fmt.Println("\n--- statistics ---")
+		utils.Log.Println("\n--- statistics ---")
 		for _, target := range m.targets {
 			monitor := monitors[target.Name]
 			stats := monitor.GetStats()
 
-			fmt.Printf("\n%s (%s):\n", target.Name, target.URL)
+			utils.Log.Printf("\n%s (%s):\n", target.Name, target.URL)
 
 			successPercent := 0.0
 			if stats.ChecksCount > 0 {
 				successPercent = float64(stats.SuccessCount) / float64(stats.ChecksCount) * 100
 			}
 
-			fmt.Printf("  %d checks, %d successful (%.1f%%), uptime: %.1f%%\n",
+			utils.Log.Printf("  %d checks, %d successful (%.1f%%), uptime: %.1f%%\n",
 				stats.ChecksCount, stats.SuccessCount, successPercent, stats.UptimePercent)
 
 			if stats.ChecksCount > 0 {
-				fmt.Printf("  response time min/avg/max = %d/%d/%d ms",
+				utils.Log.Printf("  response time min/avg/max = %d/%d/%d ms",
 					stats.MinResponseTime.Milliseconds(),
 					stats.AvgResponseTime.Milliseconds(),
 					stats.MaxResponseTime.Milliseconds())
 
 				if stats.ChecksCount >= 2 && stats.P95 > 0 {
-					fmt.Printf(", 95p: %d ms", stats.P95.Milliseconds())
+					utils.Log.Printf(", 95p: %d ms", stats.P95.Milliseconds())
 				}
-				fmt.Println()
+				utils.Log.Println()
 			}
 
 			if sslDays := m.getSSLExpiry(target.URL); sslDays > 0 {
-				fmt.Printf("  SSL certificate expires in %d days\n", sslDays)
+				utils.Log.Printf("  SSL certificate expires in %d days\n", sslDays)
 			}
 		}
 	}
