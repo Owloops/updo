@@ -1,6 +1,8 @@
 package metrics
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +12,7 @@ import (
 	"time"
 
 	prompb "buf.build/gen/go/prometheus/prometheus/protocolbuffers/go"
+	"github.com/Owloops/updo/cli"
 	"github.com/Owloops/updo/config"
 	"github.com/Owloops/updo/net"
 )
@@ -194,5 +197,37 @@ func TestHTTPRequests(t *testing.T) {
 				t.Errorf("Error should contain response body")
 			}
 		})
+	}
+}
+
+func TestFlushSamplesLogsStructuredRuntimeError(t *testing.T) {
+	var errOut bytes.Buffer
+	cli.ConfigureRuntimeDiagnostics(&errOut, cli.Options{NoColor: true, Structured: true})
+	t.Cleanup(func() {
+		cli.ConfigureRuntimeDiagnostics(nil, cli.Options{})
+	})
+
+	synctest.Test(t, func(t *testing.T) {
+		cfg := NewConfig()
+		cfg.ServerURL = "://bad"
+		client := NewWriteClient(cfg)
+		client.samples = []*prompb.TimeSeries{{
+			Labels:  []*prompb.Label{{Name: "__name__", Value: "updo_target_up"}},
+			Samples: []*prompb.Sample{{Value: 1}},
+		}}
+
+		client.flushSamples()
+	})
+
+	var diagnostic cli.RuntimeDiagnostic
+	if err := json.Unmarshal(errOut.Bytes(), &diagnostic); err != nil {
+		t.Fatalf("Prometheus failure is not JSON: %v, output %q", err, errOut.String())
+	}
+	if diagnostic.Type != "error" || diagnostic.Level != "error" {
+		t.Fatalf("Prometheus diagnostic type/level = %q/%q", diagnostic.Type, diagnostic.Level)
+	}
+	if !strings.Contains(diagnostic.Message, "sending metrics to Prometheus") ||
+		!strings.Contains(diagnostic.Message, "failed to send after 3 attempts") {
+		t.Fatalf("Prometheus diagnostic message = %q", diagnostic.Message)
 	}
 }

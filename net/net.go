@@ -5,20 +5,18 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
-	"log"
 	"math"
 	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/Owloops/updo/diagnostics"
 	"github.com/Owloops/updo/httputil"
 )
 
@@ -334,7 +332,7 @@ func GetSSLCertExpiry(siteURL string, ipVersion IPVersion) int {
 	}
 	defer func() {
 		if err := conn.Close(); err != nil {
-			fmt.Printf("Warning: failed to close TLS connection: %v\n", err)
+			diagnostics.Warning(fmt.Sprintf("failed to close TLS connection: %v", err))
 		}
 	}()
 
@@ -375,7 +373,7 @@ func TryHTTPSConnection(urlString string) (*http.Response, error) {
 	}
 	defer func() {
 		if err := resp.Body.Close(); err != nil {
-			fmt.Printf("Warning: failed to close response body: %v\n", err)
+			diagnostics.Warning(fmt.Sprintf("failed to close response body: %v", err))
 		}
 	}()
 	return resp, nil
@@ -401,33 +399,39 @@ func isUrl(str string) bool {
 	return address != nil || hostname != ""
 }
 
+// AutoDetectProtocol preserves the original string-returning API. Callers
+// that need to report invalid input should use AutoDetectProtocolWithError.
 func AutoDetectProtocol(inputURL string) string {
-	formattedURL, err := formatURL(inputURL)
+	detectedURL, err := AutoDetectProtocolWithError(inputURL)
 	if err != nil {
-		log.Printf("Error normalizing URL: %v, fallback to input URL\n", err)
 		return inputURL
 	}
+	return detectedURL
+}
+
+func AutoDetectProtocolWithError(inputURL string) (string, error) {
+	formattedURL, err := formatURL(inputURL)
+	if err != nil {
+		return "", fmt.Errorf("normalizing URL: %w", err)
+	}
 	if !isUrl(formattedURL) {
-		fmt.Printf("Error: Invalid URL provided. Please ensure the URL is correct.\n\n")
-		flag.Usage()
-		os.Exit(1)
+		return "", fmt.Errorf("invalid URL %q", inputURL)
 	}
 
 	resp, err := TryHTTPSConnection(formattedURL)
 	if err == nil && resp.StatusCode < 400 {
-		return formattedURL
+		return formattedURL, nil
 	}
 
 	if strings.HasPrefix(formattedURL, "https://") {
 		fallbackURL := strings.Replace(formattedURL, "https://", "http://", 1)
 		resp, err := TryHTTPSConnection(fallbackURL)
 		if err == nil && resp.StatusCode < 400 {
-			log.Println("Fallback to HTTP successful.")
-			return fallbackURL
+			return fallbackURL, nil
 		}
 	}
 
-	return formattedURL
+	return formattedURL, nil
 }
 
 func makeHTTPRequest(urlStr string, options HTTPRequestOptions, config NetworkConfig) *HTTPResponse {
@@ -501,7 +505,7 @@ func makeHTTPRequest(urlStr string, options HTTPRequestOptions, config NetworkCo
 	}
 	defer func() {
 		if err := resp.Body.Close(); err != nil {
-			fmt.Printf("Warning: failed to close response body: %v\n", err)
+			diagnostics.Warning(fmt.Sprintf("failed to close response body: %v", err))
 		}
 	}()
 
