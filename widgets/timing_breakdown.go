@@ -39,14 +39,7 @@ func NewTimingBreakdown() *TimingBreakdown {
 	return &TimingBreakdown{
 		Block:   *ui.NewBlock(),
 		Timings: make(map[string]time.Duration),
-		Colors: map[string]ui.Color{
-			StageWait:     ui.ColorCyan,
-			StageDNS:      ui.ColorYellow,
-			StageTCP:      ui.ColorRed,
-			StageTLS:      ui.ColorMagenta,
-			StageTTFB:     ui.ColorBlue,
-			StageDownload: ui.ColorGreen,
-		},
+		Colors:  DefaultStageColors(),
 	}
 }
 

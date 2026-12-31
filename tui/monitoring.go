@@ -2,8 +2,8 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -38,7 +38,7 @@ type Options struct {
 
 func StartMonitoring(targets []config.Target, options Options) (stats.Summary, error) {
 	if len(targets) == 0 {
-		panic("No targets provided")
+		return stats.Summary{}, errors.New("no targets provided")
 	}
 
 	if err := ui.Init(); err != nil {
@@ -46,38 +46,8 @@ func StartMonitoring(targets []config.Target, options Options) (stats.Summary, e
 	}
 	defer ui.Close()
 
-	prometheusURL := options.PrometheusURL
-	if prometheusURL == "" {
-		if updoURL := os.Getenv("UPDO_PROMETHEUS_RW_SERVER_URL"); updoURL != "" {
-			prometheusURL = updoURL
-		}
-	}
-
-	if prometheusURL != "" {
-		metricsConfig := metrics.NewConfig()
-		metricsConfig.ServerURL = prometheusURL
-
-		if username := os.Getenv("UPDO_PROMETHEUS_USERNAME"); username != "" {
-			metricsConfig.Username = username
-		}
-		if password := os.Getenv("UPDO_PROMETHEUS_PASSWORD"); password != "" {
-			metricsConfig.Password = password
-		}
-		if bearerToken := os.Getenv("UPDO_PROMETHEUS_BEARER_TOKEN"); bearerToken != "" {
-			metricsConfig.Headers["Authorization"] = "Bearer " + bearerToken
-		}
-		if authHeader := os.Getenv("UPDO_PROMETHEUS_AUTH_HEADER"); authHeader != "" {
-			parts := strings.SplitN(authHeader, ":", 2)
-			if len(parts) == 2 {
-				metricsConfig.Headers[strings.TrimSpace(parts[0])] = strings.TrimSpace(parts[1])
-			}
-		}
-		if pushInterval := os.Getenv("UPDO_PROMETHEUS_PUSH_INTERVAL"); pushInterval != "" {
-			if duration, err := time.ParseDuration(pushInterval); err == nil {
-				metricsConfig.PushInterval = duration
-			}
-		}
-
+	metricsConfig, metricsEnabled := metrics.ConfigFromEnv(options.PrometheusURL)
+	if metricsEnabled {
 		metrics.InitRemoteWrite(metricsConfig)
 		defer metrics.StopRemoteWrite()
 	}
@@ -93,7 +63,7 @@ func StartMonitoring(targets []config.Target, options Options) (stats.Summary, e
 	for _, key := range allKeys {
 		monitor, err := stats.NewMonitor()
 		if err != nil {
-			panic(fmt.Sprintf("Failed to initialize stats monitor for %s: %v", key.String(), err))
+			return stats.Summary{}, fmt.Errorf("initializing stats monitor for %s: %w", key.String(), err)
 		}
 		monitors[key.String()] = monitor
 		seq := 0
@@ -234,7 +204,7 @@ func StartMonitoring(targets []config.Target, options Options) (stats.Summary, e
 			}
 			manager.UpdateTarget(data)
 
-			if prometheusURL != "" {
+			if metricsEnabled {
 				region := ""
 				if !data.TargetKey.IsLocal {
 					region = data.TargetKey.Region

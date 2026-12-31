@@ -2,8 +2,8 @@ package simple
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"log"
 	"os"
 	"os/signal"
 	"strings"
@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Owloops/updo/aws"
+	"github.com/Owloops/updo/cli"
 	"github.com/Owloops/updo/config"
 	"github.com/Owloops/updo/metrics"
 	"github.com/Owloops/updo/net"
@@ -63,9 +64,19 @@ type MonitoringOptions struct {
 	IPVersion     net.IPVersion
 }
 
+// StartMultiTargetMonitoring preserves the original summary-returning API.
+// New code should use StartMultiTargetMonitoringWithError to handle failures.
 func StartMultiTargetMonitoring(targets []config.Target, options MonitoringOptions) stats.Summary {
+	summary, err := StartMultiTargetMonitoringWithError(targets, options)
+	if err != nil {
+		cli.RuntimeError(err.Error())
+	}
+	return summary
+}
+
+func StartMultiTargetMonitoringWithError(targets []config.Target, options MonitoringOptions) (stats.Summary, error) {
 	if len(targets) == 0 {
-		log.Fatal("No targets provided")
+		return stats.Summary{}, errors.New("no targets provided")
 	}
 
 	keyRegistry := stats.NewTargetKeyRegistry(targets, options.Regions)
@@ -79,7 +90,7 @@ func StartMultiTargetMonitoring(targets []config.Target, options MonitoringOptio
 	for _, key := range allKeys {
 		monitor, err := stats.NewMonitor()
 		if err != nil {
-			log.Fatalf("Failed to initialize stats monitor for %s: %v", key.String(), err)
+			return stats.Summary{}, fmt.Errorf("initializing stats monitor for %s: %w", key.String(), err)
 		}
 		keyStr := key.String()
 		monitors[keyStr] = monitor
@@ -94,38 +105,8 @@ func StartMultiTargetMonitoring(targets []config.Target, options MonitoringOptio
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	prometheusURL := options.PrometheusURL
-	if prometheusURL == "" {
-		if updoURL := os.Getenv("UPDO_PROMETHEUS_RW_SERVER_URL"); updoURL != "" {
-			prometheusURL = updoURL
-		}
-	}
-
-	if prometheusURL != "" {
-		metricsConfig := metrics.NewConfig()
-		metricsConfig.ServerURL = prometheusURL
-
-		if username := os.Getenv("UPDO_PROMETHEUS_USERNAME"); username != "" {
-			metricsConfig.Username = username
-		}
-		if password := os.Getenv("UPDO_PROMETHEUS_PASSWORD"); password != "" {
-			metricsConfig.Password = password
-		}
-		if bearerToken := os.Getenv("UPDO_PROMETHEUS_BEARER_TOKEN"); bearerToken != "" {
-			metricsConfig.Headers["Authorization"] = "Bearer " + bearerToken
-		}
-		if authHeader := os.Getenv("UPDO_PROMETHEUS_AUTH_HEADER"); authHeader != "" {
-			parts := strings.SplitN(authHeader, ":", 2)
-			if len(parts) == 2 {
-				metricsConfig.Headers[strings.TrimSpace(parts[0])] = strings.TrimSpace(parts[1])
-			}
-		}
-		if pushInterval := os.Getenv("UPDO_PROMETHEUS_PUSH_INTERVAL"); pushInterval != "" {
-			if duration, err := time.ParseDuration(pushInterval); err == nil {
-				metricsConfig.PushInterval = duration
-			}
-		}
-
+	metricsConfig, metricsEnabled := metrics.ConfigFromEnv(options.PrometheusURL)
+	if metricsEnabled {
 		metrics.InitRemoteWrite(metricsConfig)
 		defer metrics.StopRemoteWrite()
 	}
@@ -160,7 +141,7 @@ func StartMultiTargetMonitoring(targets []config.Target, options MonitoringOptio
 		case result, ok := <-resultsChan:
 			if !ok {
 				outputManager.PrintFinalStatisticsWithKeys(monitors, keyRegistry, logMode)
-				return stats.Summarize(monitors)
+				return stats.Summarize(monitors), nil
 			}
 
 			if !logMode {
@@ -173,7 +154,7 @@ func StartMultiTargetMonitoring(targets []config.Target, options MonitoringOptio
 				}
 			}
 
-			if prometheusURL != "" {
+			if metricsEnabled {
 				metrics.RecordCheck(result.Target, result.Result, result.Region)
 
 				if strings.HasPrefix(result.Target.URL, "https://") {
@@ -186,7 +167,7 @@ func StartMultiTargetMonitoring(targets []config.Target, options MonitoringOptio
 		case <-sigChan:
 			outputManager.PrintFinalStatisticsWithKeys(monitors, keyRegistry, logMode)
 			cancel()
-			return stats.Summary{Interrupted: true}
+			return stats.Summary{Interrupted: true}, nil
 		}
 	}
 }
@@ -239,7 +220,7 @@ func monitorTargetSimple(ctx context.Context, target config.Target, targetIndex 
 					if config.BoolVal(target.ReceiveAlert, false) {
 						if alertSent, exists := alertStates[keyStr]; exists {
 							if err := notifications.HandleAlerts(lambdaResult.Result.IsUp, alertSent, target.Name, lambdaResult.Result.URL); err != nil {
-								log.Printf("Alert notification failed: %v", err)
+								cli.RuntimeWarning(fmt.Sprintf("Alert notification failed: %v", err))
 							}
 						}
 					}
@@ -248,7 +229,7 @@ func monitorTargetSimple(ctx context.Context, target config.Target, targetIndex 
 						errorMsg := getErrorMessage(lambdaResult.Result)
 						if webhookAlertSent, exists := webhookAlertStates[keyStr]; exists {
 							if err := notifications.HandleWebhookAlert(target.WebhookURL, target.WebhookHeaders, lambdaResult.Result.IsUp, webhookAlertSent, target.Name, lambdaResult.Result.URL, lambdaResult.Result.ResponseTime, lambdaResult.Result.StatusCode, errorMsg); err != nil {
-								log.Printf("[ERROR] %v", err)
+								cli.RuntimeError(err.Error())
 							}
 						}
 					}
@@ -275,7 +256,7 @@ func monitorTargetSimple(ctx context.Context, target config.Target, targetIndex 
 			if monitor, exists := monitors[keyStr]; exists {
 				result := net.CheckWebsite(target.URL, netConfig)
 				if result.ResponseTruncated {
-					log.Printf("Warning: response body from %s truncated at BodySizeLimit of %d bytes", target.URL, netConfig.BodySizeLimit)
+					cli.RuntimeWarning(fmt.Sprintf("response body from %s truncated at BodySizeLimit of %d bytes", target.URL, netConfig.BodySizeLimit))
 				}
 				monitor.AddResult(result)
 				if sequence, exists := sequences[keyStr]; exists {
@@ -285,7 +266,7 @@ func monitorTargetSimple(ctx context.Context, target config.Target, targetIndex 
 				if config.BoolVal(target.ReceiveAlert, false) {
 					if alertSent, exists := alertStates[keyStr]; exists {
 						if err := notifications.HandleAlerts(result.IsUp, alertSent, target.Name, target.URL); err != nil {
-							log.Printf("Alert notification failed: %v", err)
+							cli.RuntimeWarning(fmt.Sprintf("Alert notification failed: %v", err))
 						}
 					}
 				}
@@ -294,7 +275,7 @@ func monitorTargetSimple(ctx context.Context, target config.Target, targetIndex 
 					errorMsg := getErrorMessage(result)
 					if webhookAlertSent, exists := webhookAlertStates[keyStr]; exists {
 						if err := notifications.HandleWebhookAlert(target.WebhookURL, target.WebhookHeaders, result.IsUp, webhookAlertSent, target.Name, target.URL, result.ResponseTime, result.StatusCode, errorMsg); err != nil {
-							log.Printf("[ERROR] %v", err)
+							cli.RuntimeError(err.Error())
 						}
 					}
 				}

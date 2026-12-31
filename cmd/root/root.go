@@ -1,116 +1,91 @@
 package root
 
 import (
-	"time"
+	"errors"
 
+	"github.com/Owloops/updo/cli"
+	"github.com/Owloops/updo/utils"
 	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
 )
-
-const (
-	_defaultRefresh = 5
-	_defaultTimeout = 10
-	_defaultMethod  = "GET"
-)
-
-type Config struct {
-	URL             string
-	ConfigFile      string
-	RefreshInterval time.Duration
-	Timeout         time.Duration
-	ShouldFail      bool
-	FollowRedirects bool
-	AcceptRedirects bool
-	SkipSSL         bool
-	AssertText      string
-	ReceiveAlert    bool
-	Simple          bool
-	Count           int
-	Headers         []string
-	Method          string
-	Body            string
-	Log             string
-	Only            []string
-	Skip            []string
-	WebhookURL      string
-	WebhookHeaders  []string
-	PrometheusURL   string
-	IPv4            bool
-	IPv6            bool
-}
-
-var AppConfig Config
 
 var RootCmd = &cobra.Command{
-	Use:   "updo",
-	Short: "A simple website monitoring tool",
-	Long: `Updo is a lightweight, easy-to-use website monitoring tool that checks
-website availability and response time. It provides both a terminal UI
-and a simple text-based output mode.`,
+	Use:           "updo",
+	Short:         "monitor website availability and response time",
+	Long:          "monitor website availability, response time, SSL certificate expiry, and alerts.",
+	SilenceErrors: true,
+	SilenceUsage:  true,
 	Example: `  updo monitor https://example.com
+  updo monitor --config updo.toml
   updo --url https://example.com
-  updo monitor -r 10 -t 5 https://example.com
-  updo monitor --simple -c 10 https://example.com
-  updo monitor --simple https://example.com
-  updo monitor -a "Welcome" https://example.com
-  updo --url https://example.com -H "Authorization: Bearer token123"
-  updo monitor -X POST -H "Content-Type: application/json" https://api.example.com/endpoint
-  updo monitor -X POST -d '{"name":"test"}' -H "Content-Type: application/json" https://api.example.com/data`,
+  updo aws deploy --regions us-east-1,eu-west-1`,
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		return cmd.Help()
+	},
 }
 
 func Execute() error {
-	return RootCmd.Execute()
+	return execute(nil)
 }
 
-func HideMonitoringFlags(cmd *cobra.Command) {
-	cmd.SetHelpFunc(func(c *cobra.Command, args []string) {
-		c.InheritedFlags().VisitAll(func(flag *pflag.Flag) {
-			flag.Hidden = true
-		})
+func ExecuteArgs(args []string) error {
+	return execute(args)
+}
 
-		c.Print(c.UsageString())
-	})
+func execute(args []string) error {
+	if args != nil {
+		RootCmd.SetArgs(args)
+	}
+	cmd, err := RootCmd.ExecuteC()
+	if err == nil {
+		return nil
+	}
+	if cmd == nil {
+		cmd = RootCmd
+	}
+	var exitErr *cli.ExitError
+	typedExit := errors.As(err, &exitErr)
+	if args != nil && !typedExit {
+		// Routing failures can happen before Cobra parses any flags. Recover
+		// the root output flags so error reporting honors no-color and log.
+		_ = RootCmd.ParseFlags(args)
+	}
+	configureOutput(cmd)
+	if typedExit {
+		return err
+	}
+	return &cli.ExitError{
+		Code: cli.ExitUsage,
+		Err:  err,
+		Hint: "run 'updo --help' for usage.",
+	}
 }
 
 func init() {
-	RootCmd.PersistentFlags().StringVarP(&AppConfig.URL, "url", "u", "", "URL or IP address to monitor")
-	RootCmd.PersistentFlags().StringVarP(&AppConfig.ConfigFile, "config", "C", "", "Config file (TOML format)")
-	RootCmd.PersistentFlags().IntP("refresh", "r", _defaultRefresh, "Refresh interval in seconds")
-	RootCmd.PersistentFlags().IntP("timeout", "t", _defaultTimeout, "HTTP request timeout in seconds")
-	RootCmd.PersistentFlags().BoolVarP(&AppConfig.ShouldFail, "should-fail", "f", false, "Invert success code range")
-	RootCmd.PersistentFlags().BoolVarP(&AppConfig.FollowRedirects, "follow-redirects", "l", true, "Follow redirects")
-	RootCmd.PersistentFlags().BoolVar(&AppConfig.AcceptRedirects, "accept-redirects", false, "Accept redirects (3xx) as successful responses")
-	RootCmd.PersistentFlags().BoolVarP(&AppConfig.SkipSSL, "skip-ssl", "s", false, "Skip SSL certificate verification")
-	RootCmd.PersistentFlags().StringVarP(&AppConfig.AssertText, "assert-text", "a", "", "Text to assert in the response body")
-	RootCmd.PersistentFlags().BoolVarP(&AppConfig.ReceiveAlert, "receive-alert", "n", true, "Enable alert notifications")
-	RootCmd.PersistentFlags().BoolVar(&AppConfig.Simple, "simple", false, "Use simple output instead of TUI")
-	RootCmd.PersistentFlags().IntVarP(&AppConfig.Count, "count", "c", 0, "Number of checks to perform (0 = infinite)")
-	RootCmd.PersistentFlags().StringArrayVarP(&AppConfig.Headers, "header", "H", nil, "HTTP header to send (can be used multiple times, format: 'Header-Name: value')")
-	RootCmd.PersistentFlags().StringVarP(&AppConfig.Method, "request", "X", _defaultMethod, "HTTP request method to use")
-	RootCmd.PersistentFlags().StringVarP(&AppConfig.Body, "data", "d", "", "HTTP request body data")
-	RootCmd.PersistentFlags().StringSliceVar(&AppConfig.Only, "only", nil, "Only monitor specific targets (by name or URL)")
-	RootCmd.PersistentFlags().StringSliceVar(&AppConfig.Skip, "skip", nil, "Skip specific targets (by name or URL)")
-	RootCmd.PersistentFlags().StringVar(&AppConfig.WebhookURL, "webhook-url", "", "Webhook URL for notifications")
-	RootCmd.PersistentFlags().StringArrayVar(&AppConfig.WebhookHeaders, "webhook-header", nil, "Webhook headers (can be used multiple times, format: 'Header-Name: value')")
-	RootCmd.PersistentFlags().StringVar(&AppConfig.PrometheusURL, "prometheus-url", "", "Prometheus remote write endpoint URL (e.g., http://localhost:9090/api/v1/write)")
-	RootCmd.PersistentFlags().BoolVarP(&AppConfig.IPv4, "ipv4", "4", false, "Use IPv4 only")
-	RootCmd.PersistentFlags().BoolVarP(&AppConfig.IPv6, "ipv6", "6", false, "Use IPv6 only")
+	AddMonitoringFlags(RootCmd.Flags())
 	RootCmd.MarkFlagsMutuallyExclusive("ipv4", "ipv6")
+	RootCmd.PersistentFlags().Bool("no-color", false, "disable colored output")
 
-	RootCmd.PersistentFlags().Bool("log", false, "Output structured logs in JSON format (includes requests, responses, and metrics)")
-
-	RootCmd.PersistentPreRun = func(cmd *cobra.Command, args []string) {
-		refresh, _ := cmd.Flags().GetInt("refresh")
-		timeout, _ := cmd.Flags().GetInt("timeout")
-
-		AppConfig.RefreshInterval = time.Duration(refresh) * time.Second
-		AppConfig.Timeout = time.Duration(timeout) * time.Second
-
-		logEnabled, _ := cmd.Flags().GetBool("log")
-		if logEnabled {
-			AppConfig.Log = "all"
-		} else {
-			AppConfig.Log = ""
-		}
+	RootCmd.PersistentPreRun = func(cmd *cobra.Command, _ []string) {
+		configureOutput(cmd)
 	}
+
+	installHelp()
+}
+
+func configureOutput(cmd *cobra.Command) {
+	noColor := false
+	if cmd.Flags().Lookup("no-color") != nil {
+		noColor, _ = cmd.Flags().GetBool("no-color")
+	}
+	logEnabled := false
+	if cmd.Flags().Lookup("log") != nil {
+		logEnabled, _ = cmd.Flags().GetBool("log")
+	}
+	options := cli.Options{
+		NoColor:    noColor || logEnabled,
+		NoHints:    logEnabled,
+		Structured: logEnabled,
+	}
+	utils.ConfigureLog(cmd.OutOrStdout(), cmd.ErrOrStderr(), options)
+	cli.ConfigureRuntimeDiagnostics(cmd.ErrOrStderr(), options)
 }

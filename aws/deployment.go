@@ -48,6 +48,11 @@ var _defaultRegions = []string{
 	"eu-west-2",      // London
 }
 
+// DefaultRegions returns a copy of the supported deployment regions.
+func DefaultRegions() []string {
+	return append([]string(nil), _defaultRegions...)
+}
+
 type Deployer struct {
 	lambdaClient *lambda.Client
 	iamClient    *iam.Client
@@ -61,6 +66,22 @@ type DeploymentResult struct {
 	FunctionArn string `json:"function_arn"`
 	Success     bool   `json:"success"`
 	Error       string `json:"error,omitempty"`
+}
+
+// ProcessResults aggregates regional results and reports individual failures.
+func ProcessResults(results []DeploymentResult) (int, int, []string) {
+	successful, failed := 0, 0
+	var failedRegions []string
+	for _, result := range results {
+		if result.Success {
+			successful++
+			continue
+		}
+		failed++
+		failedRegions = append(failedRegions, result.Region)
+		utils.Log.Error(fmt.Sprintf("%s %s", utils.Log.Region(result.Region), result.Error))
+	}
+	return successful, failed, failedRegions
 }
 
 type DeploymentOptions struct {

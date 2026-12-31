@@ -3,10 +3,10 @@ package notifications
 import (
 	"bytes"
 	"fmt"
-	"log"
 	"net/http"
 	"time"
 
+	"github.com/Owloops/updo/cli"
 	"github.com/Owloops/updo/httputil"
 )
 
@@ -51,7 +51,7 @@ func SendWebhook(webhookURL string, headers map[string]string, payload WebhookPa
 	}
 	defer func() {
 		if err := resp.Body.Close(); err != nil {
-			log.Printf("Failed to close response body: %v", err)
+			cli.RuntimeWarning(fmt.Sprintf("failed to close response body: %v", err))
 		}
 	}()
 

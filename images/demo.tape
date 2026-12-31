@@ -14,6 +14,11 @@ Type "# updo demo"
 Sleep 500ms
 Enter
 
+Type "./updo --help"
+Sleep 500ms
+Enter
+Sleep 2s
+
 Type "./updo monitor --profile Owloops-Development -C images/demo-config.toml"
 Sleep 500ms
 Enter

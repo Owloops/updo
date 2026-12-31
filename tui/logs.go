@@ -9,6 +9,7 @@ import (
 	ui "github.com/Owloops/termui/v3"
 	"github.com/Owloops/termui/v3/widgets"
 	"github.com/Owloops/updo/stats"
+	uw "github.com/Owloops/updo/widgets"
 )
 
 type LogLevel string
@@ -171,14 +172,18 @@ func (nv nodeValue) String() string {
 	return string(nv)
 }
 
-func levelTag(level LogLevel) string {
+func levelTagWithPalette(level LogLevel, p palette) string {
+	style := p.info
+	tag := "INF"
 	switch level {
 	case LogLevelError:
-		return "[ERR](fg:red)"
+		style = p.bad
+		tag = "ERR"
 	case LogLevelWarning:
-		return "[WRN](fg:yellow)"
+		style = p.warn
+		tag = "WRN"
 	}
-	return "[INF](fg:green)"
+	return uw.MarkupStyle(style, tag)
 }
 
 func wrapText(text string, maxWidth int) []string {
@@ -270,7 +275,7 @@ func (m *Manager) updateLogsWidgetForTargets(targetKeys []stats.TargetKey) {
 	var treeNodes []*widgets.TreeNode
 	for _, log := range logs[startIdx:] {
 		timeStr := log.Timestamp.Format("15:04:05")
-		mainText := fmt.Sprintf("%s %s %s", levelTag(log.Level), timeStr, log.Message)
+		mainText := fmt.Sprintf("%s %s %s", levelTagWithPalette(log.Level, m.pal), timeStr, log.Message)
 
 		var childNodes []*widgets.TreeNode
 		if log.Details != "" {

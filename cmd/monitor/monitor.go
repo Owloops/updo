@@ -1,9 +1,11 @@
 package monitor
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
+	"github.com/Owloops/updo/cli"
 	"github.com/Owloops/updo/cmd/root"
 	"github.com/Owloops/updo/config"
 	"github.com/Owloops/updo/net"
@@ -15,121 +17,137 @@ import (
 )
 
 const (
-	_exitFailure = 1
-	_exitUsage   = 2
+	_exitFailure = cli.ExitFailure
+	_exitUsage   = cli.ExitUsage
 )
 
 var MonitorCmd = &cobra.Command{
 	Use:   "monitor [url...]",
-	Short: "Monitor one or more URLs and show their status",
-	Long: `Monitor command checks given URLs at regular intervals and displays
-their status, response time, and other metrics. It can operate in TUI mode
-with a visual interface or in simple mode with text output.
-
-You can monitor multiple targets by:
-- Providing multiple URLs as arguments
-- Using --config flag with a TOML configuration file`,
+	Short: "monitor one or more URLs",
+	Long:  "check URLs at regular intervals and show status, response time, and uptime in the TUI or simple output.",
 	Example: `  updo monitor https://example.com
   updo monitor https://example.com https://google.com
   updo monitor --config updo.toml
-  updo monitor -r 10 -t 5 https://example.com
-  updo monitor --simple -c 10 https://example.com
-  updo monitor -a "Welcome" https://example.com
-  updo monitor -H "Authorization: Bearer token123" https://example.com`,
-	Run: func(cmd *cobra.Command, args []string) {
-		appConfig := root.AppConfig
-		regions, _ := cmd.Flags().GetStringSlice("regions")
-		profile, _ := cmd.Flags().GetString("profile")
-
-		var targets []config.Target
-
-		if appConfig.ConfigFile != "" {
-			cfg, err := config.LoadConfig(appConfig.ConfigFile)
-			if err != nil {
-				fmt.Printf("Error loading config file: %v\n", err)
-				os.Exit(_exitUsage)
-			}
-			targets = cfg.FilterTargets(appConfig.Only, appConfig.Skip)
-			if appConfig.Count == 0 && cfg.Global.Count > 0 {
-				appConfig.Count = cfg.Global.Count
-			}
-		} else {
-			var urls []string
-
-			if appConfig.URL != "" {
-				urls = append(urls, appConfig.URL)
-			}
-			if len(args) > 0 {
-				urls = append(urls, args...)
-			}
-
-			if len(urls) == 0 {
-				fmt.Println("Error: At least one URL is required")
-				fmt.Println("Use updo monitor --help for usage information")
-				os.Exit(_exitUsage)
-			}
-
-			targets = make([]config.Target, 0, len(urls))
-			for i, url := range urls {
-				target := config.Target{
-					URL:             net.AutoDetectProtocol(url),
-					Name:            fmt.Sprintf("Target-%d", i+1),
-					RefreshInterval: int(appConfig.RefreshInterval.Seconds()),
-					Timeout:         int(appConfig.Timeout.Seconds()),
-					ShouldFail:      appConfig.ShouldFail,
-					FollowRedirects: &appConfig.FollowRedirects,
-					AcceptRedirects: &appConfig.AcceptRedirects,
-					SkipSSL:         &appConfig.SkipSSL,
-					AssertText:      appConfig.AssertText,
-					ReceiveAlert:    &appConfig.ReceiveAlert,
-					Headers:         appConfig.Headers,
-					Method:          appConfig.Method,
-					Body:            appConfig.Body,
-					WebhookURL:      appConfig.WebhookURL,
-					WebhookHeaders:  appConfig.WebhookHeaders,
-				}
-				targets = append(targets, target)
-			}
-		}
-
-		if len(targets) == 0 {
-			fmt.Println("Error: No targets to monitor after filtering")
-			fmt.Println("Check your --only/--skip flags or config file settings")
-			os.Exit(_exitUsage)
-		}
-
-		useSimpleMode := appConfig.Simple || !term.IsTerminal(int(os.Stdout.Fd()))
-
-		var summary stats.Summary
-		if useSimpleMode {
-			summary = simple.StartMultiTargetMonitoring(targets, simpleOptions(appConfig, regions, profile))
-			os.Exit(exitCode(summary))
-		}
-
-		var err error
-		summary, err = tui.StartMonitoring(targets, tui.Options{
-			Count:         appConfig.Count,
-			Log:           appConfig.Log,
-			Regions:       regions,
-			Profile:       profile,
-			PrometheusURL: appConfig.PrometheusURL,
-			IPVersion:     ipVersion(appConfig),
-		})
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "%v, falling back to simple output\n", err)
-			summary = simple.StartMultiTargetMonitoring(targets, simpleOptions(appConfig, regions, profile))
-		}
-
-		os.Exit(exitCode(summary))
-	},
+  updo monitor --refresh 10 --timeout 5 https://example.com
+  updo monitor --simple --count 10 https://example.com
+  updo monitor --assert-text "Welcome" https://example.com`,
+	RunE: Run,
 }
 
-func simpleOptions(cfg root.Config, regions []string, profile string) simple.MonitoringOptions {
+func Run(cmd *cobra.Command, args []string) error {
+	appConfig, err := root.ReadMonitoringConfig(cmd)
+	if err != nil {
+		return usageError(err, "check the monitoring flags and run 'updo monitor --help'")
+	}
+
+	var targets []config.Target
+	if appConfig.ConfigFile != "" {
+		cfg, err := config.LoadConfig(appConfig.ConfigFile)
+		if err != nil {
+			return usageError(
+				fmt.Errorf("loading config file: %w", err),
+				"check the file path and TOML syntax, then run 'updo monitor --config <file>' again",
+			)
+		}
+		targets = cfg.FilterTargets(appConfig.Only, appConfig.Skip)
+		if appConfig.Count == 0 && cfg.Global.Count > 0 {
+			appConfig.Count = cfg.Global.Count
+		}
+	} else {
+		var urls []string
+		if appConfig.URL != "" {
+			urls = append(urls, appConfig.URL)
+		}
+		urls = append(urls, args...)
+		if len(urls) == 0 {
+			return usageError(
+				errors.New("at least one URL or --config is required"),
+				"run 'updo monitor https://example.com' or 'updo monitor --config updo.toml'",
+			)
+		}
+
+		targets = make([]config.Target, 0, len(urls))
+		for i, url := range urls {
+			detectedURL, detectErr := net.AutoDetectProtocolWithError(url)
+			if detectErr != nil {
+				return usageError(
+					fmt.Errorf("invalid target %q: %w", url, detectErr),
+					"check the URL and run 'updo monitor --help' for examples",
+				)
+			}
+			target := config.Target{
+				URL:             detectedURL,
+				Name:            fmt.Sprintf("Target-%d", i+1),
+				RefreshInterval: int(appConfig.RefreshInterval.Seconds()),
+				Timeout:         int(appConfig.Timeout.Seconds()),
+				ShouldFail:      appConfig.ShouldFail,
+				FollowRedirects: &appConfig.FollowRedirects,
+				AcceptRedirects: &appConfig.AcceptRedirects,
+				SkipSSL:         &appConfig.SkipSSL,
+				AssertText:      appConfig.AssertText,
+				ReceiveAlert:    &appConfig.ReceiveAlert,
+				Headers:         appConfig.Headers,
+				Method:          appConfig.Method,
+				Body:            appConfig.Body,
+				WebhookURL:      appConfig.WebhookURL,
+				WebhookHeaders:  appConfig.WebhookHeaders,
+			}
+			targets = append(targets, target)
+		}
+	}
+
+	if len(targets) == 0 {
+		return usageError(
+			errors.New("no targets to monitor after filtering"),
+			"check --only/--skip or the config file settings",
+		)
+	}
+
+	useSimpleMode := appConfig.Simple || !term.IsTerminal(int(os.Stdout.Fd()))
+	if useSimpleMode {
+		return runSimple(targets, appConfig)
+	}
+
+	summary, err := tui.StartMonitoring(targets, tui.Options{
+		Count:         appConfig.Count,
+		Log:           appConfig.Log,
+		Regions:       appConfig.Regions,
+		Profile:       appConfig.Profile,
+		PrometheusURL: appConfig.PrometheusURL,
+		IPVersion:     ipVersion(appConfig),
+	})
+	if err != nil {
+		cli.RuntimeWarning(fmt.Sprintf("%v; falling back to simple output", err))
+		return runSimple(targets, appConfig)
+	}
+	return exitResult(summary)
+}
+
+func runSimple(targets []config.Target, cfg root.Config) error {
+	summary, err := simple.StartMultiTargetMonitoringWithError(targets, simpleOptions(cfg))
+	if err != nil {
+		return &cli.ExitError{Code: _exitFailure, Err: err}
+	}
+	return exitResult(summary)
+}
+
+func usageError(err error, hint string) error {
+	return &cli.ExitError{Code: _exitUsage, Err: err, Hint: hint}
+}
+
+func exitResult(summary stats.Summary) error {
+	if code := exitCode(summary); code != cli.ExitSuccess {
+		return &cli.ExitError{Code: code}
+	}
+	return nil
+}
+
+func simpleOptions(cfg root.Config) simple.MonitoringOptions {
 	return simple.MonitoringOptions{
 		Count:         cfg.Count,
 		Log:           cfg.Log,
-		Regions:       regions,
-		Profile:       profile,
+		Regions:       cfg.Regions,
+		Profile:       cfg.Profile,
 		PrometheusURL: cfg.PrometheusURL,
 		IPVersion:     ipVersion(cfg),
 	}
@@ -139,7 +157,7 @@ func simpleOptions(cfg root.Config, regions []string, profile string) simple.Mon
 // including runs the user interrupted.
 func exitCode(summary stats.Summary) int {
 	if summary.Interrupted || summary.AllUp {
-		return 0
+		return cli.ExitSuccess
 	}
 	return _exitFailure
 }
@@ -155,6 +173,6 @@ func ipVersion(cfg root.Config) net.IPVersion {
 }
 
 func init() {
-	MonitorCmd.Flags().StringSlice("regions", nil, "AWS regions to invoke Lambda functions for multi-region checks")
-	MonitorCmd.Flags().String("profile", "", "AWS profile to use for Lambda invocations")
+	root.AddMonitoringFlags(MonitorCmd.Flags())
+	MonitorCmd.MarkFlagsMutuallyExclusive("ipv4", "ipv6")
 }

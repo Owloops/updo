@@ -10,6 +10,7 @@ import (
 	"time"
 
 	prompb "buf.build/gen/go/prometheus/prometheus/protocolbuffers/go"
+	"github.com/Owloops/updo/cli"
 	"github.com/Owloops/updo/config"
 	"github.com/Owloops/updo/net"
 	"github.com/golang/snappy"
@@ -104,7 +105,7 @@ func (c *WriteClient) flushSamples() {
 	}
 
 	if err := c.sendSamples(samples); err != nil {
-		fmt.Printf("Error sending metrics to Prometheus: %v\n", err)
+		cli.RuntimeError(fmt.Sprintf("sending metrics to Prometheus: %v", err))
 	}
 }
 

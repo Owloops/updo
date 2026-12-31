@@ -2,6 +2,7 @@ package simple
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Owloops/updo/aws"
+	"github.com/Owloops/updo/cli"
 	"github.com/Owloops/updo/config"
 	"github.com/Owloops/updo/net"
 	"github.com/Owloops/updo/stats"
@@ -178,5 +180,49 @@ func TestStartMultiTargetMonitoringPrometheusURL(t *testing.T) {
 				t.Error("Expected metrics to be pushed to Prometheus, got no request")
 			}
 		})
+	}
+}
+
+func TestResponseTruncationWarningIsStructured(t *testing.T) {
+	var errOut bytes.Buffer
+	cli.ConfigureRuntimeDiagnostics(&errOut, cli.Options{NoColor: true, Structured: true})
+	t.Cleanup(func() {
+		cli.ConfigureRuntimeDiagnostics(nil, cli.Options{})
+	})
+
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("too large"))
+	}))
+	defer site.Close()
+
+	limit := int64(4)
+	target := config.Target{
+		URL:             site.URL,
+		Name:            "Site",
+		RefreshInterval: 1,
+		Timeout:         5,
+		BodySizeLimit:   &limit,
+	}
+	var runErr error
+	out := captureStdout(t, func() {
+		_, runErr = StartMultiTargetMonitoringWithError([]config.Target{target}, MonitoringOptions{Count: 1, Log: "json"})
+	})
+	if runErr != nil {
+		t.Fatalf("monitoring returned an error: %v", runErr)
+	}
+	if !strings.Contains(out, `"type":"check"`) || !strings.Contains(out, `"type":"metrics"`) {
+		t.Fatalf("stdout lost check or metrics records: %q", out)
+	}
+
+	var diagnostic cli.RuntimeDiagnostic
+	if err := json.Unmarshal(errOut.Bytes(), &diagnostic); err != nil {
+		t.Fatalf("truncation warning is not JSON: %v, output %q", err, errOut.String())
+	}
+	if diagnostic.Type != "warning" || diagnostic.Level != "warning" {
+		t.Fatalf("truncation diagnostic type/level = %q/%q", diagnostic.Type, diagnostic.Level)
+	}
+	if !strings.Contains(diagnostic.Message, site.URL) || !strings.Contains(diagnostic.Message, "truncated") {
+		t.Fatalf("truncation diagnostic message = %q", diagnostic.Message)
 	}
 }
